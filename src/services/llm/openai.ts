@@ -1,5 +1,10 @@
 import { buildDishTaggingPrompt, parseDishTags } from "@/prompts/dish_tagging";
 import { buildPairingReasonPrompt } from "@/prompts/pairing_reason";
+import {
+  buildWineAnalysisPrompt,
+  parseWineAnalysis,
+  type WineAnalysisResult,
+} from "@/prompts/wine_analysis";
 
 const OPENAI_API_URL = "https://api.openai.com/v1/chat/completions";
 
@@ -70,4 +75,18 @@ export async function generatePairingReason(
   const response = await callOpenAI(prompt);
 
   return response || "";
+}
+
+/** ワイン名から特徴を分析 */
+export async function analyzeWine(
+  wineName: string
+): Promise<WineAnalysisResult | null> {
+  const prompt = buildWineAnalysisPrompt(wineName);
+  const response = await callOpenAI(prompt);
+
+  if (!response) {
+    return null;
+  }
+
+  return parseWineAnalysis(response);
 }

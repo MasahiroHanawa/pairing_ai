@@ -9,13 +9,19 @@
  *   SUPABASE_SERVICE_ROLE_KEY
  */
 
+import * as dotenv from "dotenv";
+import * as path from "path";
+
+// .env.local を読み込み
+dotenv.config({ path: path.join(__dirname, "../.env.local") });
+
 import { createClient } from "@supabase/supabase-js";
 import * as fs from "fs";
-import * as path from "path";
 
 // --- 設定 ---
 const CSV_PATH = path.join(__dirname, "../data/wine_food_pairings.csv");
 const MIN_QUALITY = 4; // Good/Excellent のみ
+const BATCH_SIZE = 500;
 const VALID_CATEGORIES = ["Red", "White", "Sparkling", "Rosé"] as const;
 const CATEGORY_MAP: Record<string, "red" | "white" | "sparkling" | "rose"> = {
   Red: "red",
@@ -88,7 +94,7 @@ async function main() {
   // フィルタ
   const filtered = rows.filter(
     (row) =>
-      VALID_CATEGORIES.includes(row.wine_category as typeof VALID_CATEGORIES[number]) &&
+      VALID_CATEGORIES.includes(row.wine_category as (typeof VALID_CATEGORIES)[number]) &&
       row.pairing_quality >= MIN_QUALITY
   );
   console.log(`Filtered rows (quality >= ${MIN_QUALITY}, 4 categories): ${filtered.length}\n`);
@@ -119,99 +125,122 @@ async function main() {
   }
   console.log("Drink items loaded:", Object.keys(drinkIdMap).join(", "));
 
-  // --- items (dish) の upsert ---
-  console.log("\n--- Inserting dishes ---");
-  const dishIdMap: Record<string, string> = {};
+  // --- items (dish) のバッチ挿入 ---
+  console.log("\n--- Inserting dishes (batch) ---");
 
+  // 既存の dish を取得
+  const { data: existingDishes } = await supabase
+    .from("items")
+    .select("id, normalized_name")
+    .eq("type", "dish");
+
+  const existingDishMap: Record<string, string> = {};
+  for (const d of existingDishes ?? []) {
+    existingDishMap[d.normalized_name] = d.id;
+  }
+  console.log(`Existing dishes in DB: ${Object.keys(existingDishMap).length}`);
+
+  // 新規 dish を準備
+  const newDishes: { type: "dish"; name: string; normalized_name: string; tags: string[]; meta: object }[] = [];
   for (const dishName of uniqueDishes) {
     const normalizedName = normalizeName(dishName);
-
-    // 既存チェック
-    const { data: existing } = await supabase
-      .from("items")
-      .select("id")
-      .eq("type", "dish")
-      .eq("normalized_name", normalizedName)
-      .single();
-
-    if (existing) {
-      dishIdMap[dishName] = existing.id;
-      continue;
-    }
-
-    // 新規挿入
-    const { data: inserted, error: insertError } = await supabase
-      .from("items")
-      .insert({
+    if (!existingDishMap[normalizedName]) {
+      newDishes.push({
         type: "dish",
         name: dishName,
         normalized_name: normalizedName,
         tags: [],
         meta: {},
-      })
-      .select("id")
-      .single();
+      });
+    }
+  }
+  console.log(`New dishes to insert: ${newDishes.length}`);
 
-    if (insertError) {
-      console.error(`Failed to insert dish "${dishName}":`, insertError.message);
+  // バッチ挿入
+  for (let i = 0; i < newDishes.length; i += BATCH_SIZE) {
+    const batch = newDishes.slice(i, i + BATCH_SIZE);
+    const { data: inserted, error } = await supabase.from("items").insert(batch).select("id, normalized_name");
+
+    if (error) {
+      console.error(`Batch insert error:`, error.message);
       continue;
     }
 
-    dishIdMap[dishName] = inserted.id;
+    for (const d of inserted ?? []) {
+      existingDishMap[d.normalized_name] = d.id;
+    }
+    console.log(`  Inserted batch ${Math.floor(i / BATCH_SIZE) + 1}: ${batch.length} dishes`);
+  }
+
+  // dishIdMap を作成
+  const dishIdMap: Record<string, string> = {};
+  for (const dishName of uniqueDishes) {
+    const normalizedName = normalizeName(dishName);
+    const id = existingDishMap[normalizedName];
+    if (id) {
+      dishIdMap[dishName] = id;
+    }
   }
   console.log(`Dishes in map: ${Object.keys(dishIdMap).length}`);
 
-  // --- pairings の upsert ---
-  console.log("\n--- Inserting pairings ---");
-  let insertedCount = 0;
-  let skippedCount = 0;
+  // --- pairings のユニーク化とバッチ挿入 ---
+  console.log("\n--- Inserting pairings (batch) ---");
+
+  // 既存の pairings を取得
+  const { data: existingPairings } = await supabase.from("pairings").select("dish_item_id, drink_item_id");
+
+  const existingPairingSet = new Set<string>();
+  for (const p of existingPairings ?? []) {
+    existingPairingSet.add(`${p.dish_item_id}:${p.drink_item_id}`);
+  }
+  console.log(`Existing pairings in DB: ${existingPairingSet.size}`);
+
+  // ユニークなペアリングを準備（料理×ワインタイプの組み合わせごとに1つ）
+  const pairingMap: Map<string, { dish_item_id: string; drink_item_id: string; ai_reason_short: string | null; seed_source: string }> = new Map();
 
   for (const row of filtered) {
     const dishId = dishIdMap[row.food_item];
     const drinkCategory = CATEGORY_MAP[row.wine_category];
     const drinkId = drinkCategory ? drinkIdMap[drinkCategory] : null;
 
-    if (!dishId || !drinkId) {
-      skippedCount++;
+    if (!dishId || !drinkId) continue;
+
+    const key = `${dishId}:${drinkId}`;
+
+    // 既存のペアリングはスキップ
+    if (existingPairingSet.has(key)) continue;
+
+    // まだ追加されていない場合のみ追加
+    if (!pairingMap.has(key)) {
+      pairingMap.set(key, {
+        dish_item_id: dishId,
+        drink_item_id: drinkId,
+        ai_reason_short: row.description || null,
+        seed_source: "kaggle",
+      });
+    }
+  }
+
+  const newPairings = Array.from(pairingMap.values());
+  console.log(`New pairings to insert: ${newPairings.length}`);
+
+  // バッチ挿入
+  let insertedCount = 0;
+  for (let i = 0; i < newPairings.length; i += BATCH_SIZE) {
+    const batch = newPairings.slice(i, i + BATCH_SIZE);
+    const { error } = await supabase.from("pairings").insert(batch);
+
+    if (error) {
+      console.error(`Batch insert error:`, error.message);
       continue;
     }
 
-    // 既存チェック
-    const { data: existingPairing } = await supabase
-      .from("pairings")
-      .select("id")
-      .eq("dish_item_id", dishId)
-      .eq("drink_item_id", drinkId)
-      .single();
-
-    if (existingPairing) {
-      skippedCount++;
-      continue;
-    }
-
-    // 新規挿入
-    const { error: pairingError } = await supabase.from("pairings").insert({
-      dish_item_id: dishId,
-      drink_item_id: drinkId,
-      ai_reason_short: row.description || null,
-      seed_source: "kaggle",
-    });
-
-    if (pairingError) {
-      console.error(`Failed to insert pairing:`, pairingError.message);
-      skippedCount++;
-      continue;
-    }
-
-    insertedCount++;
-    if (insertedCount % 100 === 0) {
-      console.log(`  Inserted: ${insertedCount}`);
-    }
+    insertedCount += batch.length;
+    console.log(`  Inserted batch ${Math.floor(i / BATCH_SIZE) + 1}: ${batch.length} pairings (total: ${insertedCount})`);
   }
 
   console.log(`\n=== Done ===`);
   console.log(`Pairings inserted: ${insertedCount}`);
-  console.log(`Pairings skipped: ${skippedCount}`);
 }
 
 main().catch(console.error);

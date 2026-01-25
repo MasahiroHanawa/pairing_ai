@@ -44,6 +44,18 @@ export interface ReviewRow {
   created_at: string;
 }
 
+export interface WineAnalysisRow {
+  id: string;
+  normalized_name: string;
+  display_name: string;
+  wine_type: DrinkCategory;
+  characteristics: string[];
+  description: string | null;
+  pairing_tags: string[];
+  ai_response: Record<string, unknown>;
+  created_at: string;
+}
+
 export interface Database {
   public: {
     Tables: {
@@ -66,6 +78,11 @@ export interface Database {
         Row: ReviewRow;
         Insert: Omit<ReviewRow, "id" | "created_at"> & { id?: string; created_at?: string };
         Update: Partial<ReviewRow>;
+      };
+      wine_analysis_cache: {
+        Row: WineAnalysisRow;
+        Insert: Omit<WineAnalysisRow, "id" | "created_at"> & { id?: string; created_at?: string };
+        Update: Partial<WineAnalysisRow>;
       };
     };
     Enums: {

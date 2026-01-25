@@ -40,6 +40,12 @@ export function Header() {
         </Link>
 
         <nav className="flex items-center gap-4">
+          <Link
+            href="/wine-search"
+            className="text-sm text-gray-600 hover:text-purple-600"
+          >
+            ワインから探す
+          </Link>
           {loading ? (
             <span className="text-gray-400 text-sm">...</span>
           ) : user ? (

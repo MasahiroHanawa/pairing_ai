@@ -20,6 +20,26 @@ export default async function Home() {
         </div>
       </section>
 
+      {/* Wine Search Section */}
+      <section className="max-w-5xl mx-auto px-4 py-8">
+        <Link
+          href="/wine-search"
+          className="block p-6 bg-gradient-to-r from-purple-50 to-pink-50 rounded-xl border border-purple-100 hover:border-purple-300 transition-all"
+        >
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-xl font-bold text-gray-900 mb-2">
+                ワインから料理を探す
+              </h2>
+              <p className="text-gray-600">
+                ワイン品種を入力すると、AIが相性の良い料理を提案します
+              </p>
+            </div>
+            <span className="text-purple-600 text-2xl">→</span>
+          </div>
+        </Link>
+      </section>
+
       {/* Popular Dishes */}
       <section className="max-w-5xl mx-auto px-4 py-12">
         <h2 className="text-2xl font-bold mb-6">人気の料理</h2>
